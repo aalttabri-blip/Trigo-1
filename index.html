@@ -1943,5 +1943,282 @@ function badgeFor(pct){
 }
 
 </script>
+
+<!-- بوابة الدخول (المجموعة + الكود) -->
+<script>
+(function(){
+'use strict';
+var SERVICE_URL = 'https://script.google.com/macros/s/AKfycbxzrwNMtfVsU-QW7GcryWvAdk5r3d97lhRlyQ4XvrTdzLkOao30sHB1HYGgm3EVDKM/exec';
+var GROUPS = ['A','B','C','D','E','F','G','H'];
+var SKEY = 'sg_session_v2', PKEY = 'sg_pending_v2';
+var EXAM = 'Trigo-1';   // نسخة تجريبية: اسم ثابت عشان يبان في الشيت
+
+function ssGet(k){ try{ return JSON.parse(sessionStorage.getItem(k)||'null'); }catch(e){ return null; } }
+function ssSet(k,v){ try{ sessionStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+function ssDel(k){ try{ sessionStorage.removeItem(k); }catch(e){} }
+function h(tag, attrs, kids){
+  var n = document.createElement(tag);
+  for(var a in (attrs||{})){ if(a==='text') n.textContent = attrs[a]; else n.setAttribute(a, attrs[a]); }
+  (kids||[]).forEach(function(k){ n.appendChild(k); });
+  return n;
+}
+function withTimeout(url, opts){
+  var c = (typeof AbortController!=='undefined') ? new AbortController() : null;
+  var t = setTimeout(function(){ if(c) c.abort(); }, 20000);
+  opts = opts || {}; if(c) opts.signal = c.signal;
+  return fetch(url, opts).then(function(r){ clearTimeout(t); return r.json(); },
+                               function(e){ clearTimeout(t); throw e; });
+}
+function api(params){
+  return withTimeout(SERVICE_URL + '?' + Object.keys(params).map(function(k){
+    return encodeURIComponent(k)+'='+encodeURIComponent(params[k]);
+  }).join('&'));
+}
+var ERR = {
+  WRONG_CODE:'الكود مش صح، أو مش في المجموعة اللي اخترتها. راجع الكود واختيار المجموعة.',
+  LOCKED:'محاولات كتير غلط. جرّب تاني بعد ١٠ دقايق.',
+  BAD_REQUEST:'اختار مجموعتك واكتب كودك (٤ أرقام).',
+  BUSY:'الخدمة مشغولة دلوقتي، جرّب تاني.',
+  TOO_MANY_ATTEMPTS:'وصلت للحد الأقصى من المحاولات.'
+};
+function errText(r, e){
+  if(r && r.error && ERR[r.error]) return ERR[r.error];
+  return e ? 'مفيش اتصال بالإنترنت. اتأكد من الشبكة وجرّب تاني.' : 'حصل خطأ، جرّب تاني.';
+}
+
+/* ---------- الستايل ---------- */
+var css = document.createElement('style');
+css.textContent =
+'#sg-ov{position:fixed;inset:0;z-index:99999;background:#eef3f8;display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit;direction:rtl;overflow:auto}'+
+'#sg-ov .sg-c{background:#fff;border-radius:18px;box-shadow:0 8px 30px rgba(13,43,69,.15);padding:26px 20px;max-width:420px;width:100%}'+
+'#sg-ov h2{margin:0 0 18px;font-size:22px;color:#0d2b45;text-align:center}'+
+'#sg-ov label{display:block;font-weight:700;color:#0d2b45;margin:14px 0 7px;font-size:15px}'+
+'#sg-ov select,#sg-ov input{width:100%;box-sizing:border-box;padding:13px;border:1.5px solid #c5d3e0;border-radius:12px;font-size:17px;font-family:inherit;background:#fff;direction:rtl}'+
+'#sg-ov input{text-align:center;letter-spacing:6px;font-weight:700}'+
+'#sg-ov .sg-b{margin-top:20px;width:100%;padding:14px;border:0;border-radius:12px;background:#17456b;color:#fff;font-size:17px;font-weight:700;font-family:inherit;cursor:pointer}'+
+'#sg-ov .sg-b[disabled]{opacity:.6;cursor:default}'+
+'#sg-ov .sg-e{color:#b3261e;font-size:15px;margin-top:12px;min-height:20px;line-height:1.6}'+
+'#sg-st{margin:0 0 14px;padding:12px 14px;border-radius:12px;font-size:15px;line-height:1.7;background:#eef3f8;color:#0d2b45}'+
+'#sg-st.ok{background:#e6f5ec;color:#14532d}#sg-st.bad{background:#fdecea;color:#7a1a14}'+
+'#sg-st button{margin-top:8px;padding:8px 14px;border:0;border-radius:10px;background:#17456b;color:#fff;font-family:inherit;font-size:15px;cursor:pointer}';
+document.head.appendChild(css);
+
+/* ---------- البوابة ---------- */
+var sess = ssGet(SKEY);
+
+function hideNameBox(){
+  var nm = document.getElementById('student-name');
+  if(nm){
+    if(sess) nm.value = sess.name;
+    var box = nm.closest ? nm.closest('.name-input-box') : null;
+    if(box) box.style.display = 'none';
+  }
+}
+function startExamNow(){
+  var fn = window.startExam || window.start || window.beginExam;
+  if(typeof fn === 'function'){ try{ fn(); return true; }catch(e){ console.error('score-gate: start failed', e); } }
+  var btns = document.querySelectorAll('button, a.btn, .primary-btn');
+  for(var i=0;i<btns.length;i++){
+    var t = (btns[i].textContent||'').trim();
+    if(t.indexOf('ابدأ') === 0 || t.indexOf('ابدأ الامتحان') >= 0){ btns[i].click(); return true; }
+  }
+  return false;
+}
+function enterExam(){
+  if(send && send.status === 'ok'){ send = null; persist(); }   // محاولة جديدة
+  hideNameBox();
+  if(typeof state !== 'undefined' && state && state.submitted) return;  // مسلَّم بالفعل: مانبدأش من جديد
+  startExamNow();
+}
+
+function openGate(){
+  var ov = h('div',{id:'sg-ov'});
+  document.body.appendChild(ov);
+  document.body.style.overflow = 'hidden';
+
+  var sel = h('select',{id:'sg-g'}, [h('option',{value:'',text:'— اختر —'})].concat(
+    GROUPS.map(function(g){ return h('option',{value:g,text:g}); })));
+  var code = h('input',{id:'sg-c',type:'text',inputmode:'numeric',maxlength:'4',autocomplete:'off',placeholder:'٤ أرقام'});
+  var err = h('div',{class:'sg-e',id:'sg-e'});
+  var btn = h('button',{class:'sg-b',type:'button',text:'ابدأ الامتحان'});
+
+  ov.appendChild(h('div',{class:'sg-c'},[
+    h('h2',{text:'ابدأ الامتحان'}),
+    h('label',{text:'اختر مجموعتك'}), sel,
+    h('label',{text:'أدخل كودك'}), code,
+    err, btn
+  ]));
+  if(code.focus) setTimeout(function(){ try{ code.focus(); }catch(e){} }, 300);
+
+  code.addEventListener('keydown', function(ev){ if(ev.key === 'Enter') btn.click(); });
+  btn.onclick = function(){
+    var g = sel.value;
+    var c = (code.value||'').replace(/[٠-٩]/g, function(d){ return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }).replace(/\D/g,'');
+    if(!g){ err.textContent = 'اختار مجموعتك الأول.'; return; }
+    if(!/^\d{4}$/.test(c)){ err.textContent = 'الكود ٤ أرقام.'; return; }
+    btn.disabled = true; err.textContent = '';
+    api({action:'login', group:g, code:c}).then(function(r){
+      btn.disabled = false;
+      if(r && r.ok){
+        sess = {group:g, code:c, name:r.name};
+        ssSet(SKEY, sess);
+        document.body.removeChild(ov);
+        document.body.style.overflow = '';
+        enterExam();
+        resumePending();
+      } else {
+        err.textContent = errText(r);
+      }
+    }, function(e){ btn.disabled = false; err.textContent = errText(null, e); });
+  };
+}
+
+/* ---------- إرسال النتيجة ---------- */
+var send = ssGet(PKEY);   // {aid, score, status:'sending'|'ok'|'fail', no, msg}
+function rid(){ return EXAM + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
+function persist(){ if(send) ssSet(PKEY, send); else ssDel(PKEY); }
+
+function readScore(){
+  if(typeof scoreNow === 'function' && typeof TOTAL_PTS !== 'undefined'){
+    var v = Math.round(scoreNow() / TOTAL_PTS * 100);
+    if(isFinite(v)) return Math.max(0, Math.min(100, v));
+  }
+  var el = document.getElementById('result-pct') || document.getElementById('result-score');
+  if(el){
+    var m = (el.textContent||'').match(/-?\d+(\.\d+)?/);
+    if(m){ var n = Math.round(parseFloat(m[0])); if(isFinite(n)) return Math.max(0, Math.min(100, n)); }
+  }
+  return null;
+}
+function post(attempt){
+  if(!sess || !send) return;
+  send.status = 'sending'; persist(); paint();
+  var body = JSON.stringify({
+    group: sess.group, code: sess.code, exam: EXAM,
+    score: send.score, mastery: '', attemptId: send.aid
+  });
+  withTimeout(SERVICE_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:body})
+    .then(function(r){
+      if(r && r.ok){ send.status = 'ok'; send.no = r.attemptNo; persist(); paint(); }
+      else fail(r, null, attempt);
+    }, function(e){ fail(null, e, attempt); });
+}
+function fail(r, e, attempt){
+  var permanent = r && r.error && r.error !== 'BUSY';
+  if(!permanent && attempt < 3){ setTimeout(function(){ post(attempt+1); }, attempt*3000); return; }
+  send.status = 'fail'; send.msg = errText(r, e); persist(); paint();
+}
+function resumePending(){ if(send && send.status !== 'ok' && sess){ post(1); } }
+
+function paint(){
+  if(!send) return;
+  var box = document.getElementById('sg-st');
+  if(!box){
+    var anchor = document.querySelector('#page-result .result-msg') || document.querySelector('#page-result .result-hero');
+    if(anchor && anchor.parentNode){
+      box = h('div',{id:'sg-st'});
+      anchor.parentNode.insertBefore(box, anchor.nextSibling);
+    } else {
+      var card = document.querySelector('#screen .card');
+      if(!card) return;
+      box = h('div',{id:'sg-st'});
+      card.insertBefore(box, card.firstChild);
+    }
+  }
+  box.className = send.status === 'ok' ? 'ok' : (send.status === 'fail' ? 'bad' : '');
+  box.innerHTML = '';
+  var who = sess ? ('الطالب: ' + sess.name + ' — مجموعة ' + sess.group) : '';
+  if(send.status === 'sending') box.appendChild(document.createTextNode('جارٍ تسجيل نتيجتك للمدرس... ' + who));
+  else if(send.status === 'ok') box.appendChild(document.createTextNode('تم تسجيل نتيجتك عند المدرس (المحاولة رقم ' + send.no + '). ' + who));
+  else {
+    box.appendChild(document.createTextNode('لم يتم تسجيل نتيجتك: ' + (send.msg||'') + ' نتيجتك ظاهرة قدامك، اضغط إعادة الإرسال.'));
+    box.appendChild(document.createElement('br'));
+    var b = h('button',{type:'button',text:'إعادة الإرسال'});
+    b.onclick = function(){ post(1); };
+    box.appendChild(b);
+  }
+}
+
+/* ---------- v3: التدريب الشخصي واختبار الإتقان ---------- */
+var TRAIN = {c:0, t:0}, MAST = {c:0, t:0};
+function tally(list, store, acc){
+  try{
+    if(!list || !store || typeof isCorrect !== 'function') return;
+    for(var i=0;i<list.length;i++){ var q=list[i]; if(!q) continue; acc.t++; if(isCorrect(q, store[q.id])) acc.c++; }
+  }catch(e){ console.error('score-gate: tally', e); }
+}
+function sendStages(){
+  if(!sess || !send || send.status !== 'ok') return;
+  var body = JSON.stringify({
+    action: 'update',
+    attemptId: send.aid,
+    training: TRAIN.t ? (TRAIN.c + '/' + TRAIN.t + ' \u2014 ' + Math.round(TRAIN.c/TRAIN.t*100) + '%') : '',
+    mastery:  MAST.t ? Math.round(MAST.c/MAST.t*100) : ''
+  });
+  withTimeout(SERVICE_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:body})
+    .then(function(){}, function(){});
+}
+function hookStages(){
+  if(typeof goToMastery === 'function'){
+    var oM = window.goToMastery;
+    window.goToMastery = function(){
+      tally(typeof activeRemedial!=='undefined'?activeRemedial:null, typeof remedialAnswers!=='undefined'?remedialAnswers:null, TRAIN);
+      var r = oM.apply(this, arguments);
+      sendStages();
+      return r;
+    };
+  }
+  if(typeof submitMastery === 'function'){
+    var oS = window.submitMastery;
+    window.submitMastery = function(){
+      tally(typeof activeMastery!=='undefined'?activeMastery:null, typeof masteryAnswers!=='undefined'?masteryAnswers:null, MAST);
+      var r = oS.apply(this, arguments);
+      sendStages();
+      return r;
+    };
+  }
+}
+
+/* ---------- ربط بدون تعديل الامتحان ---------- */
+function afterSubmit(){
+  if(!sess) return;
+  if(send && send.status !== 'fail') return;      // اتسجلت خلاص
+  var sc = readScore();
+  if(sc === null){ console.error('score-gate: مش عارف أقرأ الدرجة'); return; }
+  send = {aid: rid(), score: sc, status: 'sending'};
+  persist(); post(1);
+}
+function hook(){
+  var SUBMIT = (typeof finalizeSubmit === 'function') ? 'finalizeSubmit'
+             : (typeof submit === 'function' ? 'submit' : null);
+  if(SUBMIT){
+    var o = window[SUBMIT];
+    window[SUBMIT] = function(){
+      var was = (typeof state !== 'undefined' && state) ? !!state.submitted : false;
+      var r = o.apply(this, arguments);
+      if(!was && typeof state !== 'undefined' && state && state.submitted) afterSubmit();
+      return r;
+    };
+  }
+  if(typeof render === 'function'){
+    var oR = window.render;
+    window.render = function(){ var r = oR.apply(this, arguments); paint(); return r; };
+  }
+  if(typeof resetAll === 'function'){
+    var oX = window.resetAll;
+    window.resetAll = function(){ send = null; TRAIN={c:0,t:0}; MAST={c:0,t:0}; persist(); return oX.apply(this, arguments); };
+  }
+  hookStages();
+  if(typeof confirmReset === 'function'){
+    var oC = window.confirmReset;
+    window.confirmReset = function(){ send = null; TRAIN={c:0,t:0}; MAST={c:0,t:0}; persist(); return oC.apply(this, arguments); };
+  }
+}
+hook();
+if(sess){ hideNameBox(); enterExam(); resumePending(); }
+else { openGate(); }
+})();
+</script>
+
 </body>
 </html>
